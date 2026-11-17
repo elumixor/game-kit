@@ -15,6 +15,8 @@ export interface BuildEnv {
   VITE_TARGET?: string;
   /** `on` forces telemetry on a crazygames build, `off` turns it off everywhere. */
   VITE_TELEMETRY?: string;
+  /** `off` removes every ad request and rewarded offer (CrazyGames Basic Launch, where ads are disabled). */
+  VITE_ADS?: string;
 }
 
 export interface PlatformOptions {
@@ -81,6 +83,8 @@ export class Platform {
   #runsSinceAd = 0;
   #lastAdAt = 0;
   #inRun = false;
+  /** Ads unavailable: off in this build, or the SDK answered adsDisabled / adblock. */
+  #adsOff = false;
 
   constructor(options: PlatformOptions) {
     this.#options = options;
@@ -97,6 +101,7 @@ export class Platform {
       onMute: (muted) => this.sfx.setMuted(muted || this.#storedMute),
     });
     this.#lastAdAt = Date.now();
+    this.#adsOff = this.#env.VITE_ADS === "off";
   }
 
   get target() {
@@ -191,23 +196,26 @@ export class Platform {
   /** Shows a midgame ad when the cadence allows it. Call before restarting a run. */
   async betweenRuns() {
     const { everyRuns, minSeconds } = this.#options.midgame ?? { everyRuns: 3, minSeconds: 180 };
-    if (!this.sdk.active || this.#runsSinceAd < everyRuns || Date.now() - this.#lastAdAt < minSeconds * 1000) return;
+    if (!this.sdk.active || this.#adsOff || this.#runsSinceAd < everyRuns || Date.now() - this.#lastAdAt < minSeconds * 1000) return;
     this.#runsSinceAd = 0;
     this.#lastAdAt = Date.now();
     const result = await this.sdk.requestAd("midgame");
+    this.#noteAdError(result.error?.code);
     this.analytics.track("ad", { type: "midgame", shown: result.shown, error: result.error?.code ?? "" });
   }
 
   /** Rewarded ad; true means grant the reward. */
   async rewarded(placement: string) {
     const result = await this.sdk.requestAd("rewarded");
+    this.#noteAdError(result.error?.code);
     this.analytics.track("ad", { type: "rewarded", placement, shown: result.shown, error: result.error?.code ?? "" });
     if (result.shown) this.#lastAdAt = Date.now();
     return result.shown;
   }
 
-  /** Whether a rewarded ad could be offered (only on CrazyGames). */
+  /** Whether a rewarded ad could be offered (only on CrazyGames, with ads available). */
   get canOfferRewarded() {
+    if (this.#adsOff) return false;
     return this.sdk.environment === "crazygames" || this.sdk.environment === "local";
   }
 
@@ -241,6 +249,11 @@ export class Platform {
       requestAnimationFrame(tick);
     };
     requestAnimationFrame(tick);
+  }
+
+  /** Stops offering ads for the session once the SDK says they cannot play. */
+  #noteAdError(code?: string) {
+    if (code === "adsDisabled" || code === "adblock") this.#adsOff = true;
   }
 
   get #storedMute() {
