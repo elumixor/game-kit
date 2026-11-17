@@ -5,6 +5,16 @@ import { Sfx } from "./sfx.ts";
 import { type KeyValue, safeStorage } from "./storage.ts";
 
 /** Build-time settings, normally `import.meta.env` of the game's Vite build. */
+/** Screen shake setting: reduced (default, 40% of the authored intensity), off or full. */
+export type ShakeMode = "reduced" | "off" | "full";
+const SHAKE_SCALE: Record<ShakeMode, number> = { reduced: 0.4, off: 0, full: 1 };
+const SHAKE_NEXT: Record<ShakeMode, ShakeMode> = { reduced: "off", off: "full", full: "reduced" };
+
+/** Anything with Phaser's camera shake signature. */
+interface Shakeable {
+  shake(duration: number, intensity: number): unknown;
+}
+
 export interface BuildEnv {
   DEV?: boolean;
   /** Telemetry collector; empty means none (console in dev). The hub sets `/api/t`. */
@@ -85,6 +95,9 @@ export class Platform {
   #inRun = false;
   /** Ads unavailable: off in this build, or the SDK answered adsDisabled / adblock. */
   #adsOff = false;
+  /** Milliseconds the page spent hidden before `loaded()`: background tabs do not render, so that time is not load time. */
+  #hiddenMs = 0;
+  #hiddenSince: number | undefined;
 
   constructor(options: PlatformOptions) {
     this.#options = options;
@@ -94,7 +107,7 @@ export class Platform {
     const onCrazyGames = this.target === "crazygames" || /crazygames\./i.test(globalThis.location?.hostname ?? "");
     const allowed = this.#env.VITE_TELEMETRY === "on" || (this.#env.VITE_TELEMETRY !== "off" && !onCrazyGames);
     this.telemetry = Boolean(url) && allowed && !telemetryOptedOut(this.#storage);
-    const sink: Sink = this.telemetry ? batchSink(url, { storage: this.#storage }) : this.#env.DEV ? consoleSink : nullSink;
+    const sink: Sink = this.telemetry ? batchSink(url, { storage: this.#storage, game: options.game }) : this.#env.DEV ? consoleSink : nullSink;
     this.analytics = new Analytics({ game: options.game, version: options.version, build: this.#env.VITE_BUILD, sink, storage: this.#storage });
     this.sdk = new CrazyGames({
       onAdPause: (paused) => this.sfx.setPaused(paused),
@@ -102,6 +115,17 @@ export class Platform {
     });
     this.#lastAdAt = Date.now();
     this.#adsOff = this.#env.VITE_ADS === "off";
+    if (typeof document !== "undefined") {
+      if (document.hidden) this.#hiddenSince = 0;
+      document.addEventListener("visibilitychange", () => {
+        const now = globalThis.performance?.now() ?? 0;
+        if (document.hidden) this.#hiddenSince ??= now;
+        else if (this.#hiddenSince !== undefined) {
+          this.#hiddenMs += now - this.#hiddenSince;
+          this.#hiddenSince = undefined;
+        }
+      });
+    }
   }
 
   get target() {
@@ -128,7 +152,9 @@ export class Platform {
   /** Call when the first playable screen is ready: ends the SDK loading phase and records the load time. */
   loaded() {
     this.sdk.loadingStop();
-    this.analytics.track("loaded", { ms: Math.round(globalThis.performance?.now() ?? 0) });
+    const ms = globalThis.performance?.now() ?? 0;
+    const hidden = this.#hiddenMs + (this.#hiddenSince === undefined ? 0 : ms - this.#hiddenSince);
+    this.analytics.track("loaded", { ms: Math.round(ms), visibleMs: Math.round(ms - hidden), background: hidden > 0 });
   }
 
   get best() {
@@ -142,7 +168,7 @@ export class Platform {
 
   runStart(props: Props = {}) {
     this.#inRun = true;
-    this.analytics.runStart(props);
+    this.analytics.runStart({ shake: this.shake, ...props });
     this.sdk.gameplayStart();
   }
 
@@ -217,6 +243,25 @@ export class Platform {
   get canOfferRewarded() {
     if (this.#adsOff) return false;
     return this.sdk.environment === "crazygames" || this.sdk.environment === "local";
+  }
+
+  get shake(): ShakeMode {
+    const stored = this.#storage.get(this.#key("shake"));
+    return stored === "off" || stored === "full" ? stored : "reduced";
+  }
+
+  /** Cycles screen shake reduced, off, full; returns the new mode. */
+  cycleShake() {
+    const mode = SHAKE_NEXT[this.shake];
+    this.#storage.set(this.#key("shake"), mode);
+    this.analytics.track("menu", { screen: "shake", shake: mode });
+    return mode;
+  }
+
+  /** Camera shake scaled by the player's setting. */
+  shakeCamera(camera: Shakeable, duration: number, intensity: number) {
+    const scale = SHAKE_SCALE[this.shake];
+    if (scale > 0) camera.shake(duration, intensity * scale);
   }
 
   toggleMute() {

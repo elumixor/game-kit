@@ -68,6 +68,8 @@ export const teeSink = (...sinks: Sink[]): Sink => ({
 
 export interface BatchOptions {
   storage?: KeyValue;
+  /** Game id: each game keeps its own queue, so games sharing an origin never send each other's events. */
+  game?: string;
   /** Flush after this many queued events. */
   maxBatch?: number;
   /** Flush at least this often while events are queued. */
@@ -76,18 +78,29 @@ export interface BatchOptions {
   maxQueue?: number;
 }
 
-const QUEUE_KEY = "mg.telemetry.queue";
+/** Pre-0.3 queue shared by every game on the origin: each game takes its own events out of it once. */
+const LEGACY_QUEUE_KEY = "mg.telemetry.queue";
 
 /**
  * Batches events and POSTs them as a JSON array. Unsent events live in localStorage, so a failed
  * request or a closed tab only delays them to the next page load. Never throws, never awaits on the
  * game's thread. Body is sent as text/plain so cross-origin collectors need no CORS preflight.
  */
-export function batchSink(url: string, { storage = safeStorage(), maxBatch = 20, intervalMs = 10_000, maxQueue = 500 }: BatchOptions = {}): Sink {
-  let queue: AnalyticsEvent[] = readJson<AnalyticsEvent[]>(storage, QUEUE_KEY) ?? [];
+export function batchSink(url: string, { storage = safeStorage(), game, maxBatch = 20, intervalMs = 10_000, maxQueue = 500 }: BatchOptions = {}): Sink {
+  const queueKey = game ? `mg.${game}.telemetry.queue` : LEGACY_QUEUE_KEY;
+  let queue: AnalyticsEvent[] = readJson<AnalyticsEvent[]>(storage, queueKey) ?? [];
+  if (game) {
+    const legacy = readJson<AnalyticsEvent[]>(storage, LEGACY_QUEUE_KEY) ?? [];
+    const mine = legacy.filter((e) => e.game === game);
+    if (mine.length) {
+      queue = [...mine, ...queue].slice(-maxQueue);
+      storage.set(LEGACY_QUEUE_KEY, JSON.stringify(legacy.filter((e) => e.game !== game)));
+      storage.set(queueKey, JSON.stringify(queue));
+    }
+  }
   let inFlight = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const save = () => storage.set(QUEUE_KEY, JSON.stringify(queue));
+  const save = () => storage.set(queueKey, JSON.stringify(queue));
   const post = (events: AnalyticsEvent[], final: boolean) => {
     const body = JSON.stringify(events);
     if (final && typeof navigator !== "undefined" && navigator.sendBeacon?.(url, new Blob([body], { type: "text/plain" }))) return Promise.resolve(true);
@@ -119,7 +132,7 @@ export function batchSink(url: string, { storage = safeStorage(), maxBatch = 20,
     send(event) {
       try {
         if (storage.get(OPT_OUT_KEY) === "1") {
-          if (queue.length) storage.set(QUEUE_KEY, "[]");
+          if (queue.length) storage.set(queueKey, "[]");
           queue = [];
           return;
         }
