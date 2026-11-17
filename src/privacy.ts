@@ -16,7 +16,7 @@ export function showPrivacyNotice(storage: KeyValue) {
   const box = document.createElement("div");
   box.setAttribute("role", "status");
   box.style.cssText =
-    "position:fixed;left:50%;bottom:12px;transform:translateX(-50%);z-index:10;max-width:min(92vw,460px);display:flex;gap:10px;align-items:center;" +
+    "position:fixed;left:50%;bottom:12px;transform:translateX(-50%);z-index:10;width:max-content;max-width:min(92vw,460px);box-sizing:border-box;display:flex;gap:10px;align-items:center;" +
     "padding:8px 12px;border-radius:10px;background:rgba(10,8,24,.88);color:#e9e4ff;font:12px/1.35 system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;" +
     "box-shadow:0 2px 10px rgba(0,0,0,.4);touch-action:auto;user-select:none";
   const text = document.createElement("span");
