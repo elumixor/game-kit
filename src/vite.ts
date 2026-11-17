@@ -15,7 +15,7 @@ export function gameViteConfig(): UserConfig {
       chunkSizeWarningLimit: 2048,
       sourcemap: false,
     },
-    server: { host: true, port: Number(process.env.PORT) || 5191, strictPort: true, allowedHosts: true },
+    server: { host: true, port: Number(process.env.PORT) || 5190, strictPort: true, allowedHosts: true },
     preview: { host: true, port: 4191 },
   };
 }
