@@ -1,15 +1,27 @@
-import { Analytics, consoleSink, httpSink, nullSink, type Sink } from "./analytics.ts";
+import { Analytics, batchSink, consoleSink, nullSink, type Props, type Sink } from "./analytics.ts";
 import { CrazyGames } from "./crazygames.ts";
+import { showPrivacyNotice, telemetryOptedOut } from "./privacy.ts";
 import { Sfx } from "./sfx.ts";
 import { type KeyValue, safeStorage } from "./storage.ts";
+
+/** Build-time settings, normally `import.meta.env` of the game's Vite build. */
+export interface BuildEnv {
+  DEV?: boolean;
+  /** Telemetry collector; empty means none (console in dev). The hub sets `/api/t`. */
+  VITE_ANALYTICS_URL?: string;
+  /** Short git sha, set by gameViteConfig. */
+  VITE_BUILD?: string;
+  /** Portal the build is for: `web` (default), `itch` or `crazygames`. */
+  VITE_TARGET?: string;
+  /** `on` forces telemetry on a crazygames build, `off` turns it off everywhere. */
+  VITE_TELEMETRY?: string;
+}
 
 export interface PlatformOptions {
   /** Stable game id: analytics name and storage namespace. */
   game: string;
   version: string;
-  /** POST endpoint for analytics events; empty means none (console in dev). */
-  analyticsUrl?: string;
-  dev?: boolean;
+  env?: BuildEnv;
   /** Midgame ad between runs: at most once per `minSeconds`, after at least `everyRuns` runs. */
   midgame?: { everyRuns: number; minSeconds: number };
 }
@@ -22,25 +34,64 @@ export function detectHost(hostname: string, dev: boolean) {
   return hostname || "unknown";
 }
 
+/** Coarse device class from the user agent: no version numbers, nothing that singles out a device. */
+export function deviceInfo(): Props {
+  const ua = globalThis.navigator?.userAgent ?? "";
+  const touch = typeof matchMedia === "function" && matchMedia("(pointer: coarse)").matches;
+  const os = /iPhone|iPad|iPod/.test(ua)
+    ? "ios"
+    : /Android/.test(ua)
+      ? "android"
+      : /Mac/.test(ua)
+        ? "mac"
+        : /Win/.test(ua)
+          ? "windows"
+          : /CrOS/.test(ua)
+            ? "chromeos"
+            : /Linux/.test(ua)
+              ? "linux"
+              : "other";
+  const browser = /Edg\//.test(ua) ? "edge" : /Firefox\//.test(ua) ? "firefox" : /Chrome\//.test(ua) ? "chrome" : /Safari\//.test(ua) ? "safari" : "other";
+  const short = Math.min(globalThis.screen?.width ?? 0, globalThis.screen?.height ?? 0);
+  const device = !touch ? "desktop" : short >= 700 ? "tablet" : "mobile";
+  return {
+    device,
+    mobile: device !== "desktop",
+    os,
+    browser,
+    screen: `${globalThis.screen?.width ?? 0}x${globalThis.screen?.height ?? 0}`,
+    viewport: `${globalThis.innerWidth ?? 0}x${globalThis.innerHeight ?? 0}`,
+    dpr: Math.round((globalThis.devicePixelRatio ?? 1) * 100) / 100,
+  };
+}
+
 /**
- * Everything a scene needs from the outside world: portal SDK, analytics, sound, best score.
+ * Everything a scene needs from the outside world: portal SDK, telemetry, sound, best score.
  * One instance per game, created in `src/platform.ts`.
  */
 export class Platform {
   readonly sdk: CrazyGames;
   readonly analytics: Analytics;
   readonly sfx = new Sfx();
+  /** Whether events leave the device (false on CrazyGames builds, after opt-out, or without a collector). */
+  readonly telemetry: boolean;
   readonly #storage: KeyValue;
   readonly #options: PlatformOptions;
+  readonly #env: BuildEnv;
   #runsSinceAd = 0;
   #lastAdAt = 0;
   #inRun = false;
 
   constructor(options: PlatformOptions) {
     this.#options = options;
+    this.#env = options.env ?? {};
     this.#storage = safeStorage();
-    const sink: Sink = options.analyticsUrl ? httpSink(options.analyticsUrl) : options.dev ? consoleSink : nullSink;
-    this.analytics = new Analytics({ game: options.game, version: options.version, sink, storage: this.#storage });
+    const url = this.#env.VITE_ANALYTICS_URL ?? "";
+    const onCrazyGames = this.target === "crazygames" || /crazygames\./i.test(globalThis.location?.hostname ?? "");
+    const allowed = this.#env.VITE_TELEMETRY === "on" || (this.#env.VITE_TELEMETRY !== "off" && !onCrazyGames);
+    this.telemetry = Boolean(url) && allowed && !telemetryOptedOut(this.#storage);
+    const sink: Sink = this.telemetry ? batchSink(url, { storage: this.#storage }) : this.#env.DEV ? consoleSink : nullSink;
+    this.analytics = new Analytics({ game: options.game, version: options.version, build: this.#env.VITE_BUILD, sink, storage: this.#storage });
     this.sdk = new CrazyGames({
       onAdPause: (paused) => this.sfx.setPaused(paused),
       onMute: (muted) => this.sfx.setMuted(muted || this.#storedMute),
@@ -48,31 +99,50 @@ export class Platform {
     this.#lastAdAt = Date.now();
   }
 
+  get target() {
+    return this.#env.VITE_TARGET || "web";
+  }
+
   async init() {
     await this.sdk.init();
     this.sfx.setMuted(this.sdk.muted || this.#storedMute);
-    const mobile = typeof matchMedia === "function" && matchMedia("(pointer: coarse)").matches;
-    this.analytics.sessionStart({ host: detectHost(globalThis.location?.hostname ?? "", Boolean(this.#options.dev)), mobile, sdk: this.sdk.environment });
+    const host = detectHost(globalThis.location?.hostname ?? "", Boolean(this.#env.DEV));
+    const src = new URLSearchParams(globalThis.location?.search ?? "").get("src") ?? host;
+    this.analytics.sessionStart({ src, host, target: this.target, sdk: this.sdk.environment, ...deviceInfo() });
     this.analytics.bindLifecycle();
+    if (this.telemetry) showPrivacyNotice(this.#storage);
+    this.#sampleFps();
     document.addEventListener("visibilitychange", () => {
       if (!this.#inRun) return;
+      this.analytics.track("pause", { reason: document.hidden ? "hidden" : "visible", runTime: Math.round(this.analytics.runTime) });
       if (document.hidden) this.sdk.gameplayStop();
       else this.sdk.gameplayStart();
     });
+  }
+
+  /** Call when the first playable screen is ready: ends the SDK loading phase and records the load time. */
+  loaded() {
+    this.sdk.loadingStop();
+    this.analytics.track("loaded", { ms: Math.round(globalThis.performance?.now() ?? 0) });
   }
 
   get best() {
     return Number(this.#storage.get(this.#key("best"))) || 0;
   }
 
-  runStart() {
+  /** Seconds into the current run. */
+  get runTime() {
+    return this.analytics.runTime;
+  }
+
+  runStart(props: Props = {}) {
     this.#inRun = true;
-    this.analytics.runStart();
+    this.analytics.runStart(props);
     this.sdk.gameplayStart();
   }
 
-  /** Ends the run; returns whether it beat the best score (and celebrates it on CrazyGames). */
-  runEnd(score: number, props: Record<string, string | number | boolean> = {}) {
+  /** Ends the run; returns whether it beat the best score (and celebrates it on CrazyGames). Props: `cause`, `level`, ... */
+  runEnd(score: number, props: Props = {}) {
     this.#inRun = false;
     this.#runsSinceAd += 1;
     const isBest = score > this.best;
@@ -81,6 +151,41 @@ export class Platform {
     this.sdk.gameplayStop();
     if (isBest && score > 0) this.sdk.happytime();
     return isBest;
+  }
+
+  /** Any game event; props are flat numbers/strings/booleans. */
+  track(name: string, props: Props = {}) {
+    this.analytics.track(name, props);
+  }
+
+  /** Periodic state snapshot during a run (hp, enemies, income...); `runTime` is added. */
+  sample(props: Props) {
+    this.analytics.track("sample", { runTime: Math.round(this.analytics.runTime), ...props });
+  }
+
+  /** Milestone reached for the first time this session, with the time it took. */
+  firstGoal(goal: string, props: Props = {}) {
+    this.analytics.firstGoal(goal, props);
+  }
+
+  /** Player picked one of several options (upgrade, shop item, offer). */
+  choice(kind: string, pick: string, props: Props = {}) {
+    this.analytics.track("choice", { kind, pick, runTime: Math.round(this.analytics.runTime), ...props });
+  }
+
+  /** Menu or settings screen opened. */
+  menu(screen: string, props: Props = {}) {
+    this.analytics.track("menu", { screen, ...props });
+  }
+
+  /** Player paused or resumed. */
+  pause(paused: boolean, props: Props = {}) {
+    this.analytics.track("pause", { reason: paused ? "pause" : "resume", runTime: Math.round(this.analytics.runTime), ...props });
+  }
+
+  /** Player left a run on purpose (quit to menu, reset). */
+  quit(where: string, props: Props = {}) {
+    this.analytics.track("quit", { where, runTime: Math.round(this.analytics.runTime), ...props });
   }
 
   /** Shows a midgame ad when the cadence allows it. Call before restarting a run. */
@@ -110,7 +215,32 @@ export class Platform {
     const muted = !this.#storedMute;
     this.#storage.set(this.#key("muted"), muted ? "1" : "");
     this.sfx.setMuted(muted || this.sdk.muted);
+    this.analytics.track("menu", { screen: "mute", muted });
     return muted;
+  }
+
+  /** Counts frames every 5 s while visible; sends the samples every 30 s as one `fps` event. */
+  #sampleFps() {
+    if (typeof requestAnimationFrame !== "function") return;
+    let frames = 0;
+    let windowStart = performance.now();
+    let samples: number[] = [];
+    const tick = () => {
+      frames += 1;
+      const now = performance.now();
+      if (now - windowStart >= 5000) {
+        if (!document.hidden && now - windowStart < 7000) samples.push(Math.round((frames * 1000) / (now - windowStart)));
+        frames = 0;
+        windowStart = now;
+        if (samples.length >= 6) {
+          const avg = samples.reduce((a, b) => a + b, 0) / samples.length;
+          this.analytics.track("fps", { avg: Math.round(avg), min: Math.min(...samples), samples: samples.join(","), inRun: this.#inRun });
+          samples = [];
+        }
+      }
+      requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
   }
 
   get #storedMute() {

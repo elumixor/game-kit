@@ -4,5 +4,6 @@ export * from "./debug.ts";
 export * from "./game.ts";
 export * from "./input.ts";
 export * from "./platform.ts";
+export * from "./privacy.ts";
 export * from "./sfx.ts";
 export * from "./storage.ts";

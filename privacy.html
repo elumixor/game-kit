@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<link rel="icon" href="data:," />
+<title>Privacy</title>
+<style>
+  :root { color-scheme: light dark; --bg: #faf9ff; --fg: #1d1a33; --dim: #5d5880; }
+  @media (prefers-color-scheme: dark) { :root { --bg: #14102a; --fg: #f1edff; --dim: #b3abd9; } }
+  body { margin: 0; background: var(--bg); color: var(--fg); font: 16px/1.55 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  main { max-width: 640px; margin: 0 auto; padding: 40px 20px 64px; }
+  h1 { font-size: 24px; margin: 0 0 16px; }
+  h2 { font-size: 17px; margin: 28px 0 6px; }
+  p, li { color: var(--fg); }
+  small { color: var(--dim); }
+  button { font: inherit; padding: 8px 14px; border-radius: 8px; border: 1px solid var(--dim); background: transparent; color: var(--fg); cursor: pointer; }
+</style>
+</head>
+<body>
+<main>
+<h1>Privacy</h1>
+<p>Our games record how they are played so we can tell what is fun and what is broken. That is all the data is used for.</p>
+
+<h2>What we record</h2>
+<ul>
+  <li>A random id made on your device the first time you play, kept in your browser's local storage, and a new id for each visit.</li>
+  <li>Gameplay events: when a run starts and ends, score, how far you got, what ended the run, upgrades you picked, pauses, and frame rate.</li>
+  <li>Your device class: phone, tablet or desktop, operating system and browser family, screen size. No version numbers.</li>
+</ul>
+
+<h2>What we don't record</h2>
+<p>No name, email, account, location, contacts or advertising id. We don't store IP addresses with the events and we don't sell or share the data. On CrazyGames builds nothing is sent to us at all; CrazyGames' own policy applies there.</p>
+
+<h2>How long we keep it</h2>
+<p>Raw events are deleted after 12 months.</p>
+
+<h2>Your choice</h2>
+<p>You can stop sending stats on this device at any time. The game keeps working the same.</p>
+<p><button id="opt" type="button">Stop sending stats</button> <small id="state"></small></p>
+
+<h2>Contact</h2>
+<p>Questions or a deletion request: write to us through the page where you found the game and quote the id below.</p>
+<p><small>Your id on this device: <code id="pid">none</code></small></p>
+</main>
+<script>
+  const KEY = "mg.telemetry.off";
+  const state = document.getElementById("state");
+  const show = () => (state.textContent = localStorage.getItem(KEY) === "1" ? "Stats are off on this device." : "Stats are on.");
+  document.getElementById("opt").addEventListener("click", () => {
+    localStorage.setItem(KEY, "1");
+    localStorage.removeItem("mg.telemetry.queue");
+    show();
+  });
+  try {
+    const ids = Object.keys(localStorage).filter((k) => /^mg\..+\.player$/.test(k)).map((k) => JSON.parse(localStorage.getItem(k)).id);
+    if (ids.length) document.getElementById("pid").textContent = [...new Set(ids)].join(", ");
+    show();
+  } catch {}
+</script>
+</body>
+</html>

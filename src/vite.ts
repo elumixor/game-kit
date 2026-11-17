@@ -1,10 +1,23 @@
+import { execSync } from "node:child_process";
 import type { UserConfig } from "vite";
+
+/** Short git sha of HEAD, "dev" outside git. */
+function buildSha() {
+  try {
+    return execSync("git rev-parse --short HEAD", { stdio: ["ignore", "pipe", "ignore"] })
+      .toString()
+      .trim();
+  } catch {
+    return "dev";
+  }
+}
 
 /**
  * Vite config shared by every game: relative asset paths (portals serve from a sub-path), no source
- * maps in the upload.
+ * maps in the upload. Sets `VITE_BUILD` (git sha) for telemetry.
  */
 export function gameViteConfig(): UserConfig {
+  process.env.VITE_BUILD ??= buildSha();
   return {
     base: "./",
     build: {
