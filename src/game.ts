@@ -121,9 +121,8 @@ function adapt(game: Phaser.Game, minFps: number, lower: () => boolean) {
       next = time + 1000;
       return;
     }
-    // Single hitches (loading, GC, scene changes) are not steady load: they stay out of the window.
-    const dt = game.loop.rawDelta;
-    if (dt > 100) return;
+    // Clamped so single hitches (loading, GC, scene changes) cannot fill the 2 s window on their own.
+    const dt = Math.min(game.loop.rawDelta, 100);
     frames.push(dt);
     total += dt;
     while (frames.length > 1 && total - (frames[0] ?? 0) >= 2000) total -= frames.shift() ?? 0;
