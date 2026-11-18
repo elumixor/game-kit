@@ -1,5 +1,5 @@
 import Phaser from "phaser";
-import { debugMode } from "./debug.ts";
+import { debugLog, debugMode } from "./debug.ts";
 
 export interface CreateGameOptions {
   scenes: Phaser.Types.Scenes.SceneType[];
@@ -121,15 +121,19 @@ function adapt(game: Phaser.Game, minFps: number, lower: () => boolean) {
       next = time + 1000;
       return;
     }
-    frames.push(game.loop.rawDelta);
-    total += game.loop.rawDelta;
+    // Single hitches (loading, GC, scene changes) are not steady load: they stay out of the window.
+    const dt = game.loop.rawDelta;
+    if (dt > 100) return;
+    frames.push(dt);
+    total += dt;
     while (frames.length > 1 && total - (frames[0] ?? 0) >= 2000) total -= frames.shift() ?? 0;
-    next ??= time + 3000;
+    next ??= time + 5000;
     if (time < next) return;
     next = time + 500;
     if (total < 1900) return;
     const median = [...frames].sort((a, b) => a - b)[frames.length >> 1] ?? 0;
     if (1000 / Math.max(1, median) >= minFps) return;
+    debugLog("adapt", { at: Math.round(time), median });
     reset();
     if (lower()) next = time + 3000;
     else game.events.off(Phaser.Core.Events.POST_STEP, check);
