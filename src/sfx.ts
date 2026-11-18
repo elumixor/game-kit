@@ -28,6 +28,12 @@ export class Sfx {
   #muted = false;
   #paused = false;
   volume = 0.5;
+  /** Called whenever output goes silent (muted or ad pause) or comes back: lets music follow. */
+  onSilence?: (silent: boolean) => void;
+
+  get silent() {
+    return this.#muted || this.#paused;
+  }
 
   get muted() {
     return this.#muted;
@@ -114,6 +120,7 @@ export class Sfx {
   }
 
   #applyGain() {
-    if (this.#master) this.#master.gain.value = this.#muted || this.#paused ? 0 : this.volume;
+    if (this.#master) this.#master.gain.value = this.silent ? 0 : this.volume;
+    this.onSilence?.(this.silent);
   }
 }
