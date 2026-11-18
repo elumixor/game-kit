@@ -46,6 +46,34 @@ export function detectHost(hostname: string, dev: boolean) {
   return hostname || "unknown";
 }
 
+/** Playtest channels a share link can name with `?src=`; anything else becomes "other". */
+export const PLAY_SOURCES = ["friends", "itch", "reddit", "hub", "cg"] as const;
+const SRC_KEY = "mg.src";
+
+/**
+ * Playtest channel of this tab: `?src=` (normalized, kept in sessionStorage so restarts and in-game
+ * navigation keep it), else the one stored earlier in the tab, else `fallback` (the host).
+ */
+export function playSource(fallback: string, search = globalThis.location?.search ?? "") {
+  const raw = new URLSearchParams(search).get("src");
+  let session: Storage | undefined;
+  try {
+    session = globalThis.sessionStorage;
+  } catch {}
+  if (raw !== null) {
+    const src = (PLAY_SOURCES as readonly string[]).includes(raw.toLowerCase()) ? raw.toLowerCase() : "other";
+    try {
+      session?.setItem(SRC_KEY, src);
+    } catch {}
+    return src;
+  }
+  try {
+    const stored = session?.getItem(SRC_KEY);
+    if (stored) return stored;
+  } catch {}
+  return fallback;
+}
+
 /** Coarse device class from the user agent: no version numbers, nothing that singles out a device. */
 export function deviceInfo(): Props {
   const ua = globalThis.navigator?.userAgent ?? "";
@@ -87,6 +115,9 @@ export class Platform {
   readonly sfx = new Sfx();
   /** Whether events leave the device (false on CrazyGames builds, after opt-out, or without a collector). */
   readonly telemetry: boolean;
+  /** Playtest channel (see playSource), sent with every event. */
+  readonly src: string;
+  readonly #host: string;
   readonly #storage: KeyValue;
   readonly #options: PlatformOptions;
   readonly #env: BuildEnv;
@@ -107,8 +138,10 @@ export class Platform {
     const onCrazyGames = this.target === "crazygames" || /crazygames\./i.test(globalThis.location?.hostname ?? "");
     const allowed = this.#env.VITE_TELEMETRY === "on" || (this.#env.VITE_TELEMETRY !== "off" && !onCrazyGames);
     this.telemetry = Boolean(url) && allowed && !telemetryOptedOut(this.#storage);
+    this.#host = detectHost(globalThis.location?.hostname ?? "", Boolean(this.#env.DEV));
+    this.src = playSource(this.#host);
     const sink: Sink = this.telemetry ? batchSink(url, { storage: this.#storage, game: options.game }) : this.#env.DEV ? consoleSink : nullSink;
-    this.analytics = new Analytics({ game: options.game, version: options.version, build: this.#env.VITE_BUILD, sink, storage: this.#storage });
+    this.analytics = new Analytics({ game: options.game, version: options.version, build: this.#env.VITE_BUILD, src: this.src, sink, storage: this.#storage });
     this.sdk = new CrazyGames({
       onAdPause: (paused) => this.sfx.setPaused(paused),
       onMute: (muted) => this.sfx.setMuted(muted || this.#storedMute),
@@ -135,9 +168,7 @@ export class Platform {
   async init() {
     await this.sdk.init();
     this.sfx.setMuted(this.sdk.muted || this.#storedMute);
-    const host = detectHost(globalThis.location?.hostname ?? "", Boolean(this.#env.DEV));
-    const src = new URLSearchParams(globalThis.location?.search ?? "").get("src") ?? host;
-    this.analytics.sessionStart({ src, host, target: this.target, sdk: this.sdk.environment, ...deviceInfo() });
+    this.analytics.sessionStart({ src: this.src, host: this.#host, target: this.target, sdk: this.sdk.environment, ...deviceInfo() });
     this.analytics.bindLifecycle();
     if (this.telemetry) showPrivacyNotice(this.#storage);
     this.#sampleFps();

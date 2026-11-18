@@ -32,6 +32,8 @@ export interface AnalyticsEvent {
   version: string;
   /** Short git sha of the build. */
   build: string;
+  /** Playtest channel of the session (`?src=` or the host). */
+  src?: string;
   /** Anonymous player id, stable across sessions on this device. */
   pid: string;
   /** Session id, new on every page load. */
@@ -158,6 +160,8 @@ export interface AnalyticsOptions {
   game: string;
   version?: string;
   build?: string;
+  /** Playtest channel stamped on every event. */
+  src?: string;
   sink?: Sink;
   storage?: KeyValue;
   now?: () => number;
@@ -176,6 +180,7 @@ export class Analytics {
   readonly game: string;
   readonly version: string;
   readonly build: string;
+  readonly src: string | undefined;
   readonly sid: string;
   readonly #sink: Sink;
   readonly #storage: KeyValue;
@@ -193,6 +198,7 @@ export class Analytics {
     this.game = options.game;
     this.version = options.version ?? "0";
     this.build = options.build ?? "dev";
+    this.src = options.src;
     this.#sink = options.sink ?? nullSink;
     this.#storage = options.storage ?? safeStorage();
     this.#now = options.now ?? Date.now;
@@ -289,6 +295,7 @@ export class Analytics {
       game: this.game,
       version: this.version,
       build: this.build,
+      ...(this.src ? { src: this.src } : {}),
       pid: this.#player.id,
       sid: this.sid,
       session: this.#player.sessions,
