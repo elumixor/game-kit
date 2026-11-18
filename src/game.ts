@@ -10,6 +10,8 @@ export interface CreateGameOptions {
   maxDpr?: number;
   /** Multisampled WebGL canvas. Sprite-only games can turn it off: texture edges stay smooth and fill cost drops a lot on weak GPUs. */
   msaa?: boolean;
+  /** Texture units the batcher binds at once. 1 avoids multi-texture sampler selection, which drops pixels of rotated quads on some GPUs (SwiftShader, mediump). */
+  maxTextures?: number;
   /**
    * Adaptive quality, off by default. While the median fps of the last 2 s stays under `minFps`, first drops one of
    * `effects` effect tiers at a time (`qualityLevel()` counts the tiers left, the game emits `quality`), then lowers the
@@ -49,7 +51,7 @@ export function rendererInfo(): { renderer: string; gpu: string; dpr: number; qu
  * The canvas is sized in device pixels and CSS-zoomed back down; scenes read `scale.width/height`
  * and listen to the scale manager's `resize` event to lay themselves out.
  */
-export function createGame({ scenes, backgroundColor, parent = "game", maxDpr = 2, msaa = true, adaptive }: CreateGameOptions) {
+export function createGame({ scenes, backgroundColor, parent = "game", maxDpr = 2, msaa = true, maxTextures, adaptive }: CreateGameOptions) {
   const host = document.getElementById(parent) ?? document.body;
   let cap = maxDpr;
   const dpr = () => {
@@ -69,7 +71,7 @@ export function createGame({ scenes, backgroundColor, parent = "game", maxDpr = 
     audio: { noAudio: true },
     banner: false,
     fps: { target: 60, smoothStep: true },
-    render: { powerPreference: "high-performance", antialiasGL: msaa },
+    render: { powerPreference: "high-performance", antialiasGL: msaa, ...(maxTextures ? { maxTextures } : {}) },
     scale: { mode: Phaser.Scale.NONE, ...size(), zoom: 1 / dpr() },
   });
 
