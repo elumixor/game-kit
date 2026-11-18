@@ -10,19 +10,29 @@ export interface CreateGameOptions {
   maxDpr?: number;
   /** Multisampled WebGL canvas. Sprite-only games can turn it off: texture edges stay smooth and fill cost drops a lot on weak GPUs. */
   msaa?: boolean;
-  /** Lowers the render resolution (DPR cap, 0.5 steps down to 1) while fps stays under 45 for 2 s. */
-  adaptiveDpr?: boolean;
+  /**
+   * Adaptive quality, off by default. While the median fps of the last 2 s stays under `minFps`, first drops one of
+   * `effects` effect tiers at a time (`qualityLevel()` counts the tiers left, the game emits `quality`), then lowers the
+   * render resolution in 0.5 DPR steps down to 1.
+   */
+  adaptive?: { minFps: number; effects?: number };
 }
 
 let current: Phaser.Game | undefined;
 let info: { renderer: string; gpu: string } | undefined;
 let renderDpr = 1;
+let quality = 0;
 
-/** Renderer of the game made by `createGame`: `webgl` or `canvas`, the GPU string when the browser exposes it, and the render DPR. */
-export function rendererInfo(): { renderer: string; gpu: string; dpr: number } {
-  if (info) return { ...info, dpr: renderDpr };
+/** Effect tiers adaptive quality still keeps on: `effects` at start, 0 once all are dropped (or without adaptive quality). */
+export function qualityLevel() {
+  return quality;
+}
+
+/** Renderer of the game made by `createGame`: `webgl` or `canvas`, the GPU string when the browser exposes it, the render DPR and the quality level. */
+export function rendererInfo(): { renderer: string; gpu: string; dpr: number; quality: number } {
+  if (info) return { ...info, dpr: renderDpr, quality };
   const renderer = current?.renderer;
-  if (!renderer) return { renderer: "", gpu: "", dpr: renderDpr };
+  if (!renderer) return { renderer: "", gpu: "", dpr: renderDpr, quality };
   let gpu = "";
   if (renderer.type === Phaser.WEBGL)
     try {
@@ -31,7 +41,7 @@ export function rendererInfo(): { renderer: string; gpu: string; dpr: number } {
       gpu = String(gl.getParameter(ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER) ?? "").slice(0, 120);
     } catch {}
   info = { renderer: renderer.type === Phaser.WEBGL ? "webgl" : "canvas", gpu };
-  return { ...info, dpr: renderDpr };
+  return { ...info, dpr: renderDpr, quality };
 }
 
 /**
@@ -39,7 +49,7 @@ export function rendererInfo(): { renderer: string; gpu: string; dpr: number } {
  * The canvas is sized in device pixels and CSS-zoomed back down; scenes read `scale.width/height`
  * and listen to the scale manager's `resize` event to lay themselves out.
  */
-export function createGame({ scenes, backgroundColor, parent = "game", maxDpr = 2, msaa = true, adaptiveDpr = true }: CreateGameOptions) {
+export function createGame({ scenes, backgroundColor, parent = "game", maxDpr = 2, msaa = true, adaptive }: CreateGameOptions) {
   const host = document.getElementById(parent) ?? document.body;
   let cap = maxDpr;
   const dpr = () => {
@@ -78,8 +88,14 @@ export function createGame({ scenes, backgroundColor, parent = "game", maxDpr = 
   window.visualViewport?.addEventListener("resize", resize);
   window.addEventListener("orientationchange", resize);
   // Cover captures (`?debug=cover`) need the full resolution even on a slow machine.
-  if (adaptiveDpr && debugMode !== "cover")
-    adaptResolution(game, () => {
+  quality = adaptive?.effects ?? 0;
+  if (adaptive && debugMode !== "cover")
+    adapt(game, adaptive.minFps, () => {
+      if (quality > 0) {
+        quality -= 1;
+        game.events.emit("quality", quality);
+        return true;
+      }
       if (dpr() <= 1) return false;
       cap = Math.max(1, renderDpr - 0.5);
       resize();
@@ -88,17 +104,31 @@ export function createGame({ scenes, backgroundColor, parent = "game", maxDpr = 
   return game;
 }
 
-/** Calls `lower` after 2 s under 45 fps (checked every 0.5 s, visible tab only), then waits 3 s for the new resolution to settle. */
-function adaptResolution(game: Phaser.Game, lower: () => boolean) {
-  let slow = 0;
+/** Calls `lower` while the median fps of the last 2 s (checked every 0.5 s, visible tab only) is under `minFps`, then waits 3 s for the change to settle. */
+function adapt(game: Phaser.Game, minFps: number, lower: () => boolean) {
+  const frames: number[] = [];
+  let total = 0;
   let next: number | undefined;
+  const reset = () => {
+    frames.length = 0;
+    total = 0;
+  };
   const check = (time: number) => {
+    if (document.hidden) {
+      reset();
+      next = time + 1000;
+      return;
+    }
+    frames.push(game.loop.rawDelta);
+    total += game.loop.rawDelta;
+    while (frames.length > 1 && total - (frames[0] ?? 0) >= 2000) total -= frames.shift() ?? 0;
     next ??= time + 3000;
-    if (time < next || document.hidden) return;
+    if (time < next) return;
     next = time + 500;
-    slow = game.loop.actualFps < 45 ? slow + 1 : 0;
-    if (slow < 4) return;
-    slow = 0;
+    if (total < 1900) return;
+    const median = [...frames].sort((a, b) => a - b)[frames.length >> 1] ?? 0;
+    if (1000 / Math.max(1, median) >= minFps) return;
+    reset();
     if (lower()) next = time + 3000;
     else game.events.off(Phaser.Core.Events.POST_STEP, check);
   };
