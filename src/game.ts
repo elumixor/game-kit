@@ -7,6 +7,27 @@ export interface CreateGameOptions {
   parent?: string;
   /** Cap on device pixel ratio: 2 keeps phones crisp without burning fill-rate. */
   maxDpr?: number;
+  /** Multisampled WebGL canvas. Sprite-only games can turn it off: texture edges stay smooth and fill cost drops a lot on weak GPUs. */
+  msaa?: boolean;
+}
+
+let current: Phaser.Game | undefined;
+let info: { renderer: string; gpu: string } | undefined;
+
+/** Renderer of the game made by `createGame`: `webgl` or `canvas`, and the GPU string when the browser exposes it. */
+export function rendererInfo(): { renderer: string; gpu: string } {
+  if (info) return info;
+  const renderer = current?.renderer;
+  if (!renderer) return { renderer: "", gpu: "" };
+  let gpu = "";
+  if (renderer.type === Phaser.WEBGL)
+    try {
+      const gl = (renderer as Phaser.Renderer.WebGL.WebGLRenderer).gl;
+      const ext = gl.getExtension("WEBGL_debug_renderer_info");
+      gpu = String(gl.getParameter(ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER) ?? "").slice(0, 120);
+    } catch {}
+  info = { renderer: renderer.type === Phaser.WEBGL ? "webgl" : "canvas", gpu };
+  return info;
 }
 
 /**
@@ -14,7 +35,7 @@ export interface CreateGameOptions {
  * The canvas is sized in device pixels and CSS-zoomed back down; scenes read `scale.width/height`
  * and listen to the scale manager's `resize` event to lay themselves out.
  */
-export function createGame({ scenes, backgroundColor, parent = "game", maxDpr = 2 }: CreateGameOptions) {
+export function createGame({ scenes, backgroundColor, parent = "game", maxDpr = 2, msaa = true }: CreateGameOptions) {
   const host = document.getElementById(parent) ?? document.body;
   const dpr = () => Math.min(window.devicePixelRatio || 1, maxDpr);
   const size = () => ({ width: Math.max(1, Math.round(host.clientWidth * dpr())), height: Math.max(1, Math.round(host.clientHeight * dpr())) });
@@ -30,10 +51,11 @@ export function createGame({ scenes, backgroundColor, parent = "game", maxDpr = 
     audio: { noAudio: true },
     banner: false,
     fps: { target: 60, smoothStep: true },
-    render: { powerPreference: "high-performance" },
+    render: { powerPreference: "high-performance", antialiasGL: msaa },
     scale: { mode: Phaser.Scale.NONE, ...size(), zoom: 1 / dpr() },
   });
 
+  current = game;
   let pending = 0;
   const resize = () => {
     cancelAnimationFrame(pending);

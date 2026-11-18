@@ -1,5 +1,6 @@
 import { Analytics, batchSink, consoleSink, nullSink, type Props, type Sink } from "./analytics.ts";
 import { CrazyGames } from "./crazygames.ts";
+import { rendererInfo } from "./game.ts";
 import { showPrivacyNotice, telemetryOptedOut } from "./privacy.ts";
 import { Sfx } from "./sfx.ts";
 import { type KeyValue, safeStorage } from "./storage.ts";
@@ -105,6 +106,22 @@ export function deviceInfo(): Props {
   };
 }
 
+/** Frames slower than this count as long frames (a visible hitch). */
+const LONG_FRAME_MS = 50;
+
+/** Median and 10th-percentile fps of a window of frame times, frames over 50 ms and the frame count. Empty without frames. */
+export function frameStats(frameMs: number[]): Props {
+  if (!frameMs.length) return {};
+  const sorted = [...frameMs].sort((a, b) => a - b);
+  const at = (q: number) => sorted[Math.min(sorted.length - 1, Math.floor(q * sorted.length))] ?? 1;
+  return {
+    fpsMed: Math.round(1000 / Math.max(1, at(0.5))),
+    fpsP10: Math.round(1000 / Math.max(1, at(0.9))),
+    longFrames: frameMs.filter((ms) => ms > LONG_FRAME_MS).length,
+    frames: frameMs.length,
+  };
+}
+
 /**
  * Everything a scene needs from the outside world: portal SDK, telemetry, sound, best score.
  * One instance per game, created in `src/platform.ts`.
@@ -129,6 +146,13 @@ export class Platform {
   /** Milliseconds the page spent hidden before `loaded()`: background tabs do not render, so that time is not load time. */
   #hiddenMs = 0;
   #hiddenSince: number | undefined;
+  /** Frame times (ms) since the last `sample()`. */
+  #sampleFrames: number[] = [];
+  /** Frame times (ms) since the last `fps` event. */
+  #fpsFrames: number[] = [];
+  /** Last ~2 s of frames for `fps`: end times and durations. */
+  #recentAt: number[] = [];
+  #recentMs: number[] = [];
 
   constructor(options: PlatformOptions) {
     this.#options = options;
@@ -168,10 +192,10 @@ export class Platform {
   async init() {
     await this.sdk.init();
     this.sfx.setMuted(this.sdk.muted || this.#storedMute);
-    this.analytics.sessionStart({ src: this.src, host: this.#host, target: this.target, sdk: this.sdk.environment, ...deviceInfo() });
+    this.analytics.sessionStart({ src: this.src, host: this.#host, target: this.target, sdk: this.sdk.environment, ...deviceInfo(), ...rendererInfo() });
     this.analytics.bindLifecycle();
     if (this.telemetry) showPrivacyNotice(this.#storage);
-    this.#sampleFps();
+    this.#meterFrames();
     document.addEventListener("visibilitychange", () => {
       if (!this.#inRun) return;
       this.analytics.track("pause", { reason: document.hidden ? "hidden" : "visible", runTime: Math.round(this.analytics.runTime) });
@@ -220,9 +244,17 @@ export class Platform {
     this.analytics.track(name, props);
   }
 
-  /** Periodic state snapshot during a run (hp, enemies, income...); `runTime` is added. */
+  /** Periodic state snapshot during a run (hp, enemies, income...); `runTime` and the window's frame stats (`frameStats`) are added. */
   sample(props: Props) {
-    this.analytics.track("sample", { runTime: Math.round(this.analytics.runTime), ...props });
+    this.analytics.track("sample", { runTime: Math.round(this.analytics.runTime), ...frameStats(this.#sampleFrames), ...props });
+    this.#sampleFrames = [];
+  }
+
+  /** Median fps over the last 2 s, or undefined before 1 s of frames: for adaptive quality. */
+  get fps() {
+    const at = this.#recentAt;
+    if (!at.length || (at[at.length - 1] ?? 0) - (at[0] ?? 0) < 1000) return undefined;
+    return Number(frameStats(this.#recentMs).fpsMed);
   }
 
   /** Milestone reached for the first time this session, with the time it took. */
@@ -303,23 +335,50 @@ export class Platform {
     return muted;
   }
 
-  /** Counts frames every 5 s while visible; sends the samples every 30 s as one `fps` event. */
-  #sampleFps() {
+  /**
+   * Times every frame while visible: windows for `sample()`, the last 2 s for `fps`, and every 30 s one `fps` event
+   * with the 5 s averages (`avg`, `min`, `samples`), the window's frame stats and the renderer.
+   */
+  #meterFrames() {
     if (typeof requestAnimationFrame !== "function") return;
+    let last: number | undefined;
     let frames = 0;
     let windowStart = performance.now();
     let samples: number[] = [];
-    const tick = () => {
+    // A hidden tab renders nothing: the gap until it shows again is not a frame.
+    document.addEventListener("visibilitychange", () => {
+      last = undefined;
+    });
+    const tick = (now: number) => {
+      if (last !== undefined && !document.hidden) {
+        const ms = now - last;
+        if (this.#sampleFrames.length < 20_000) this.#sampleFrames.push(ms);
+        if (this.#fpsFrames.length < 20_000) this.#fpsFrames.push(ms);
+        this.#recentAt.push(now);
+        this.#recentMs.push(ms);
+        while ((this.#recentAt[0] ?? now) < now - 2000) {
+          this.#recentAt.shift();
+          this.#recentMs.shift();
+        }
+      }
+      last = now;
       frames += 1;
-      const now = performance.now();
       if (now - windowStart >= 5000) {
         if (!document.hidden && now - windowStart < 7000) samples.push(Math.round((frames * 1000) / (now - windowStart)));
         frames = 0;
         windowStart = now;
         if (samples.length >= 6) {
           const avg = samples.reduce((a, b) => a + b, 0) / samples.length;
-          this.analytics.track("fps", { avg: Math.round(avg), min: Math.min(...samples), samples: samples.join(","), inRun: this.#inRun });
+          this.analytics.track("fps", {
+            avg: Math.round(avg),
+            min: Math.min(...samples),
+            samples: samples.join(","),
+            inRun: this.#inRun,
+            ...frameStats(this.#fpsFrames),
+            ...rendererInfo(),
+          });
           samples = [];
+          this.#fpsFrames = [];
         }
       }
       requestAnimationFrame(tick);
