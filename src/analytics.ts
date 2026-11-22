@@ -11,6 +11,7 @@ import { type KeyValue, readJson, safeStorage } from "./storage.ts";
 export type EventName =
   | "session_start"
   | "session_end"
+  | "session_resume"
   | "run_start"
   | "run_end"
   | "retry"
@@ -193,6 +194,8 @@ export class Analytics {
   #lastRunEndAt?: number;
   #runs = 0;
   #best = 0;
+  /** The run's current values (score, level, ...), sent with a session_end that cuts a run short. */
+  runProps: () => Props = () => ({});
 
   constructor(options: AnalyticsOptions) {
     this.game = options.game;
@@ -279,14 +282,28 @@ export class Analytics {
     this.track("first_goal", { goal, ever, sinceSession: round1(sinceSession), sinceRun: round1(this.runTime), ...props });
   }
 
-  /** Idempotent: safe to call from both pagehide and visibilitychange. */
+  /**
+   * Idempotent: safe to call from both pagehide and visibilitychange. Sent when the tab hides, as
+   * closing it may send nothing: a run in progress goes with its current values (runProps).
+   */
   sessionEnd(props: Props = {}) {
     if (this.#sessionStartedAt === undefined || this.#sessionEnded) return;
     this.#sessionEnded = true;
     const duration = (this.#now() - this.#sessionStartedAt) / 1000;
     const inRun = this.#runStartedAt !== undefined;
-    this.track("session_end", { duration: Math.round(duration), runs: this.#runs, inRun, runTime: round1(this.runTime), ...props });
+    const run = inRun ? this.runProps() : {};
+    this.track("session_end", { ...run, duration: Math.round(duration), runs: this.#runs, inRun, runTime: round1(this.runTime), ...props });
     this.#sink.flush?.(true);
+  }
+
+  /**
+   * The tab shows again after a session_end: the session (and any run) goes on. session_resume
+   * withdraws that session_end, so the report counts the run once, by its later end.
+   */
+  sessionResume() {
+    if (!this.#sessionEnded) return;
+    this.#sessionEnded = false;
+    this.track("session_resume", { inRun: this.#runStartedAt !== undefined });
   }
 
   track(name: EventName, props: Props = {}) {
@@ -305,11 +322,12 @@ export class Analytics {
     });
   }
 
-  /** Sends session_end when the page is closed (pagehide fires reliably on mobile) and flushes the queue when hidden. */
+  /** Sends session_end (beaconed) when the page hides or closes, session_resume when it shows again. */
   bindLifecycle(target: Window = window) {
-    target.addEventListener("pagehide", () => this.sessionEnd());
+    target.addEventListener("pagehide", () => this.sessionEnd({ reason: "pagehide" }));
     target.document?.addEventListener("visibilitychange", () => {
-      if (target.document.visibilityState === "hidden") this.#sink.flush?.(true);
+      if (target.document.visibilityState === "hidden") this.sessionEnd({ reason: "hidden" });
+      else this.sessionResume();
     });
   }
 }
