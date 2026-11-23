@@ -1,5 +1,5 @@
 import { execSync } from "node:child_process";
-import type { UserConfig } from "vite";
+import type { Plugin, UserConfig } from "vite";
 
 /** Short git sha of HEAD, "dev" outside git. */
 function buildSha() {
@@ -12,6 +12,17 @@ function buildSha() {
   }
 }
 
+/** Stamps `<meta name="build">` with the git sha; the dev server reads HEAD on every page load. */
+function buildStamp(): Plugin {
+  return {
+    name: "build-stamp",
+    transformIndexHtml(_html, ctx) {
+      const sha = ctx.server ? buildSha() : (process.env.VITE_BUILD ?? "dev");
+      return [{ tag: "meta", attrs: { name: "build", content: sha }, injectTo: "head" }];
+    },
+  };
+}
+
 /**
  * Vite config shared by every game: relative asset paths (portals serve from a sub-path), no source
  * maps in the upload. Sets `VITE_BUILD` (git sha) for telemetry.
@@ -20,6 +31,7 @@ export function gameViteConfig(): UserConfig {
   process.env.VITE_BUILD ??= buildSha();
   return {
     base: "./",
+    plugins: [buildStamp()],
     build: {
       outDir: "dist",
       emptyOutDir: true,
