@@ -1,5 +1,5 @@
+// Plain JS: Vite loads its config through Node, which refuses to strip types inside node_modules.
 import { execSync } from "node:child_process";
-import type { Plugin, UserConfig } from "vite";
 
 /** Short git sha of HEAD, "dev" outside git. */
 function buildSha() {
@@ -13,7 +13,7 @@ function buildSha() {
 }
 
 /** Stamps `<meta name="build">` with the git sha; the dev server reads HEAD on every page load. */
-function buildStamp(): Plugin {
+function buildStamp() {
   return {
     name: "build-stamp",
     transformIndexHtml(_html, ctx) {
@@ -26,8 +26,9 @@ function buildStamp(): Plugin {
 /**
  * Vite config shared by every game: relative asset paths (portals serve from a sub-path), no source
  * maps in the upload. Sets `VITE_BUILD` (git sha) for telemetry.
+ * @returns {import("vite").UserConfig}
  */
-export function gameViteConfig(): UserConfig {
+export function gameViteConfig() {
   process.env.VITE_BUILD ??= buildSha();
   return {
     base: "./",
