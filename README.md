@@ -5,7 +5,7 @@ Shared runtime for the small web games: telemetry (to the games hub's collector)
 It holds no art, no styling and no game code: each game owns its look.
 
 ```sh
-bun add github:elumixor/game-kit#v0.1.0
+bun add github:elumixor/game-kit#v0.1.1
 ```
 
 ```ts
