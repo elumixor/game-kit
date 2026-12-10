@@ -7,6 +7,8 @@
  * Output: build/<name>/ (index.html at root, relative paths) and build/<name>.zip, where <name> is the game for the
  * default crazygames target (no telemetry leaves the page) and <game>-<target> otherwise (telemetry goes to the hub's
  * collector, or VITE_ANALYTICS_URL when set). `--target web` also leaves the files in `site/` for `devkit deploy`.
+ * The build fails, and writes no output, when it has absolute paths, external font or asset URLs, or is over 12 MB
+ * (see src/build-check.ts).
  *
  * `--freeze` pins the game while it is in a portal test: frozen.json records the version and commit, and later builds
  * (and `game-kit check`) fail while the repo differs from it.
@@ -16,6 +18,7 @@
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, join, relative } from "node:path";
 import { zipSync } from "fflate";
+import { checkBuild } from "../src/build-check.ts";
 import { analyticsUrl } from "../src/hub.ts";
 
 const root = process.cwd();
@@ -83,8 +86,6 @@ writeFileSync(join(built, "privacy.html"), readFileSync(join(import.meta.dir, ".
 const name = target === "crazygames" ? game : `${game}-${target}`;
 const outDir = join(root, "build");
 const out = join(outDir, name);
-rmSync(out, { recursive: true, force: true });
-mkdirSync(outDir, { recursive: true });
 
 const files: Record<string, Uint8Array> = {};
 const walk = (dir: string) => {
@@ -96,22 +97,9 @@ const walk = (dir: string) => {
 };
 walk(built);
 
-const index = files["index.html"];
-if (!index) throw new Error("dist has no index.html at its root");
-const absolute = new TextDecoder().decode(index).match(/(?:src|href)="\/(?!\/)[^"]*"/g);
-if (absolute) throw new Error(`index.html has absolute paths, portals need relative ones: ${absolute.join(", ")}`);
-
-for (const [path, data] of Object.entries(files)) {
-  mkdirSync(join(out, path, ".."), { recursive: true });
-  writeFileSync(join(out, path), data);
-}
+if (!files["index.html"]) throw new Error("dist has no index.html at its root");
 const zipPath = join(outDir, `${name}.zip`);
 const zip = zipSync(files, { level: 9 });
-writeFileSync(zipPath, zip);
-if (target === "web") {
-  rmSync(join(root, "site"), { recursive: true, force: true });
-  cpSync(out, join(root, "site"), { recursive: true });
-}
 
 const kb = (n: number) => `${(n / 1024).toFixed(1)} KB`;
 const total = Object.values(files).reduce((sum, f) => sum + f.length, 0);
@@ -123,6 +111,23 @@ for (const [path, data] of Object.entries(files).sort((a, b) => b[1].length - a[
 console.log(`  ${"-".repeat(10)}\n  ${kb(total).padStart(10)}  total (${Object.keys(files).length} files)`);
 console.log(`  ${kb(zip.length).padStart(10)}  ${relative(root, zipPath)}`);
 if (total > budget) console.warn(`\nOver the ${budget / 1024 / 1024} MB budget by ${kb(total - budget)}`);
+
+const problems = checkBuild(files);
+if (problems.length) {
+  console.error(`\n${name} build failed the portal check, nothing written:\n  ${problems.join("\n  ")}\n`);
+  process.exit(1);
+}
+
+rmSync(out, { recursive: true, force: true });
+for (const [path, data] of Object.entries(files)) {
+  mkdirSync(join(out, path, ".."), { recursive: true });
+  writeFileSync(join(out, path), data);
+}
+writeFileSync(zipPath, zip);
+if (target === "web") {
+  rmSync(join(root, "site"), { recursive: true, force: true });
+  cpSync(out, join(root, "site"), { recursive: true });
+}
 
 const freezeReason = flag("freeze");
 if (freezeReason !== undefined) {
