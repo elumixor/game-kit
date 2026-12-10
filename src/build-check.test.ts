@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { checkBuild, MAX_BUILD_MB } from "./build-check.ts";
 import { SDK_URL } from "./crazygames.ts";
+import { HUB_URL } from "./hub.ts";
 
 const text = (value: string) => new TextEncoder().encode(value);
 const page = (head: string, body = "") => text(`<!doctype html><html><head>${head}</head><body>${body}</body></html>`);
@@ -10,14 +11,14 @@ const clean = () => ({
   "index.html": page('<link rel="icon" href="data:," /><script type="module" crossorigin src="./assets/index-abc.js"></script>', '<div id="game"></div>'),
   "privacy.html": page("<style>body{font:16px system-ui}</style>", '<a href="https://example.com/contact">Contact</a>'),
   "assets/index-abc.js": text(
-    `const ns="http://www.w3.org/2000/svg",site="https://phaser.io/",api="https://hub.example.com/api/t",sdk="${SDK_URL}";load.image("hero","portraits/hero.webp");if(/^\\/\\//i.test(u))go("/");`,
+    `const ns="http://www.w3.org/2000/svg",site="https://phaser.io/",api="${HUB_URL}/api/t",sdk="${SDK_URL}";load.image("hero","portraits/hero.webp");if(/^\\/\\//i.test(u))go("/");`,
   ),
   "assets/index-abc.css": text("@font-face{font-family:Game;src:url(./game.woff2)}body{background:url(data:image/png;base64,AAAA)}"),
   "assets/game.woff2": new Uint8Array(1024),
 });
 
 describe("checkBuild", () => {
-  test("passes a build with relative paths, bundled fonts and the CrazyGames SDK", () => {
+  test("passes a build with relative paths, bundled fonts, the CrazyGames SDK and the telemetry endpoint", () => {
     expect(checkBuild(clean())).toEqual([]);
     expect(
       checkBuild({ ...clean(), "index.html": page(`<script src="${SDK_URL}"></script><script type="module" src="./assets/index-abc.js"></script>`) }),

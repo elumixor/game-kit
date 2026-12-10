@@ -91,17 +91,38 @@ function loadScript(): Promise<RawSdk | undefined> {
   });
 }
 
-/** The Data module as a KeyValue. A save it refuses (over its 1 MB limit) is reported, not thrown. */
-function dataStorage(data: DataModule): KeyValue {
+/** Ads come only from the CrazyGames SDK: a build offers them only when it is a CrazyGames build made with `--ads`. */
+export const adsInBuild = (target: string, requested: boolean) => target === "crazygames" && requested;
+
+/** Device-storage mark: the save the device had under this key went to the Data module. */
+const carriedKey = (key: string) => `mg.carried.${key}`;
+
+/**
+ * The Data module as a KeyValue. A save it refuses (over its 1 MB limit) is reported, not thrown.
+ *
+ * Progress from before the game used the Data module is still on the device under the same key. The first read of a
+ * key the Data module does not have copies that save over, once per device. It only ever fills an empty key, so what
+ * the Data module holds (the account's progress, or a later save) always wins, and the device copy stays in place.
+ */
+function dataStorage(data: DataModule, device: KeyValue): KeyValue {
+  const save = (key: string, value: string) => {
+    try {
+      data.setItem(key, value);
+      return true;
+    } catch (error) {
+      console.warn("[crazygames] save failed", error);
+      return false;
+    }
+  };
   return {
-    get: (key) => data.getItem(key),
-    set(key, value) {
-      try {
-        data.setItem(key, value);
-      } catch (error) {
-        console.warn("[crazygames] save failed", error);
-      }
+    get(key) {
+      const value = data.getItem(key);
+      if (value !== null || device.get(carriedKey(key)) === "1") return value;
+      const old = device.get(key);
+      if (old !== null && save(key, old)) device.set(carriedKey(key), "1");
+      return old;
     },
+    set: (key, value) => void save(key, value),
   };
 }
 
@@ -118,6 +139,7 @@ export class CrazyGames {
    * Player progress. On CrazyGames it is the SDK Data module: a guest's saves stay in the browser, and when the
    * player logs in the SDK moves them to the account and reloads the game. Everywhere else, and when the game was
    * submitted without the Data module, it is the device storage.
+   * A save the device already had under a key is carried into the Data module the first time that key is read.
    * The Data module has the saves only once `init()` resolved: where the SDK will load, earlier use throws.
    */
   readonly saves: KeyValue = {
@@ -245,7 +267,7 @@ export class CrazyGames {
     if (!sdk.data || !this.active) return undefined;
     try {
       sdk.data.getItem("mg.probe");
-      return dataStorage(sdk.data);
+      return dataStorage(sdk.data, this.#device);
     } catch (error) {
       console.warn("[crazygames] Data module is off, saves stay on this device", error);
       return undefined;

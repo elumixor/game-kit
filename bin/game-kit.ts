@@ -2,13 +2,13 @@
 /**
  * `game-kit build [--target crazygames|itch|web] [--ads] [--freeze "<reason>"] [--unfreeze]`, run in a game's repo:
  * production build plus an upload-ready zip.
- * CrazyGames builds ship without ads (Basic Launch disables them, and a rewarded button that does nothing fails QA);
- * `--ads` keeps midgame and rewarded ads for Full Launch.
+ * Builds ship without ads: only CrazyGames serves them, and not in Basic Launch, where a rewarded button that does
+ * nothing fails QA. `--ads` on the crazygames target keeps midgame and rewarded ads for Full Launch.
  * Output: build/<name>/ (index.html at root, relative paths) and build/<name>.zip, where <name> is the game for the
  * default crazygames target (no telemetry leaves the page) and <game>-<target> otherwise (telemetry goes to the hub's
  * collector, or VITE_ANALYTICS_URL when set). `--target web` also leaves the files in `site/` for `devkit deploy`.
- * The build fails, and writes no output, when it has absolute paths, external font or asset URLs, or is over 12 MB
- * (see src/build-check.ts).
+ * A build of any target fails, and writes no output, when it has absolute paths, external font or asset URLs, or is
+ * over 12 MB (see src/build-check.ts).
  *
  * `--freeze` pins the game while it is in a portal test: frozen.json records the version and commit, and later builds
  * (and `game-kit check`) fail while the repo differs from it.
@@ -19,6 +19,7 @@ import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statS
 import { basename, join, relative } from "node:path";
 import { zipSync } from "fflate";
 import { checkBuild } from "../src/build-check.ts";
+import { adsInBuild } from "../src/crazygames.ts";
 import { analyticsUrl } from "../src/hub.ts";
 
 const root = process.cwd();
@@ -76,7 +77,7 @@ try {
   console.error(`\n${(e as Error).message}\n`);
   process.exit(1);
 }
-if (target === "crazygames" && !process.argv.includes("--ads")) env.VITE_ADS = "off";
+if (!adsInBuild(target, process.argv.includes("--ads"))) env.VITE_ADS = "off";
 const vite = Bun.spawn(["bunx", "vite", "build"], { cwd: root, stdout: "inherit", stderr: "inherit", env });
 if ((await vite.exited) !== 0) process.exit(1);
 

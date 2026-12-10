@@ -26,7 +26,7 @@ export interface BuildEnv {
   VITE_TARGET?: string;
   /** `on` forces telemetry on a crazygames build, `off` turns it off everywhere. */
   VITE_TELEMETRY?: string;
-  /** `off` removes every ad request and rewarded offer (CrazyGames Basic Launch, where ads are disabled). */
+  /** `off` removes every ad request and rewarded offer: every build but a CrazyGames one made with `--ads`. */
   VITE_ADS?: string;
 }
 

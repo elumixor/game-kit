@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { type AdError, type AdType, CrazyGames, type RawSdk, shouldLoadSdk } from "./crazygames.ts";
+import { type AdError, type AdType, adsInBuild, CrazyGames, type RawSdk, shouldLoadSdk } from "./crazygames.ts";
 import { memoryStorage } from "./storage.ts";
 
 type AdBehaviour = "finish" | { error: AdError } | "throw";
@@ -226,6 +226,91 @@ describe("CrazyGames saves", () => {
     await cg.init();
     expect(() => cg.saves.set("game.meta", "x".repeat(8))).not.toThrow();
     expect(cg.saves.get("game.meta")).toBeNull();
+  });
+
+  test("the SDK script does not load: saves stay on the device", async () => {
+    const blocked = async () => undefined;
+    const failing = async () => {
+      throw new Error("network");
+    };
+    for (const load of [blocked, failing]) {
+      const device = memoryStorage();
+      device.set("game.meta", "before");
+      const cg = new CrazyGames({ location: onCrazyGames, load, storage: device });
+      await cg.init();
+      expect(cg.saves.get("game.meta")).toBe("before");
+      cg.saves.set("game.meta", "after");
+      expect(device.get("game.meta")).toBe("after");
+    }
+  });
+});
+
+describe("CrazyGames saves: progress from before the Data module", () => {
+  /** A session on CrazyGames over the given device storage and SDK. */
+  async function session(device = memoryStorage(), fake = fakeSdk()) {
+    const cg = new CrazyGames({ location: onCrazyGames, load: async () => fake.sdk, storage: device });
+    await cg.init();
+    return { cg, device, cloud: fake.cloud };
+  }
+  const played = () => {
+    const device = memoryStorage();
+    device.set("game.meta", '{"runs":7}');
+    return device;
+  };
+
+  test("the device's save under the same key is carried into the Data module at the first read", async () => {
+    const { cg, device, cloud } = await session(played());
+    expect(cg.saves.get("game.meta")).toBe('{"runs":7}');
+    expect(cloud.get("game.meta")).toBe('{"runs":7}');
+    expect(device.get("game.meta")).toBe('{"runs":7}');
+    expect(cg.saves.get("other.key")).toBeNull();
+  });
+
+  test("it is carried once: a player who starts over later does not get the old save again", async () => {
+    const device = played();
+    const first = await session(device);
+    first.cg.saves.get("game.meta");
+
+    const later = await session(device);
+    expect(later.cg.saves.get("game.meta")).toBeNull();
+    expect(later.cloud.size).toBe(0);
+  });
+
+  test("it never replaces what the Data module has: the account's progress wins", async () => {
+    const fake = fakeSdk();
+    fake.cloud.set("game.meta", '{"runs":40}');
+    const { cg, device, cloud } = await session(played(), fake);
+    expect(cg.saves.get("game.meta")).toBe('{"runs":40}');
+    expect(cloud.get("game.meta")).toBe('{"runs":40}');
+    expect(device.get("game.meta")).toBe('{"runs":7}');
+  });
+
+  test("it never replaces a save made in this session", async () => {
+    const { cg, cloud } = await session(played());
+    cg.saves.set("game.meta", '{"runs":8}');
+    expect(cg.saves.get("game.meta")).toBe('{"runs":8}');
+    expect(cloud.get("game.meta")).toBe('{"runs":8}');
+  });
+
+  test("when the Data module refuses it, the player still has it, and the next session carries it", async () => {
+    const device = played();
+    const refused = await session(device, fakeSdk("crazygames", "finish", "dataLimitExcedeed"));
+    expect(refused.cg.saves.get("game.meta")).toBe('{"runs":7}');
+    expect(refused.cloud.size).toBe(0);
+
+    const next = await session(device);
+    expect(next.cg.saves.get("game.meta")).toBe('{"runs":7}');
+    expect(next.cloud.get("game.meta")).toBe('{"runs":7}');
+  });
+});
+
+describe("adsInBuild", () => {
+  test("only a CrazyGames build made with --ads offers ads: a web or itch.io build has no one to serve them", () => {
+    expect(adsInBuild("crazygames", true)).toBe(true);
+    expect(adsInBuild("crazygames", false)).toBe(false);
+    expect(adsInBuild("web", false)).toBe(false);
+    expect(adsInBuild("web", true)).toBe(false);
+    expect(adsInBuild("itch", true)).toBe(false);
   });
 });
 
