@@ -4,7 +4,10 @@
  * The SDK script is only loaded on CrazyGames domains (or with `?useLocalSdk=true` for local testing),
  * so itch.io and other hosts never fetch it. Everywhere else every call is a no-op and ads resolve as
  * not shown, so game code never branches on the platform.
+ *
+ * Basic Launch: no banners (the banner module is never used), and no invite button (deprecated for room data).
  */
+import { type KeyValue, safeStorage } from "./storage.ts";
 
 export const SDK_URL = "https://sdk.crazygames.com/crazygames-sdk-v3.js";
 
@@ -33,6 +36,12 @@ interface GameSettings {
   disableChat?: boolean;
 }
 
+/** The SDK Data module (https://docs.crazygames.com/sdk/data/): the localStorage API, filled when `init()` resolves. */
+export interface DataModule {
+  getItem(key: string): string | null;
+  setItem(key: string, value: string): void;
+}
+
 /** The subset of `window.CrazyGames.SDK` this wrapper uses. */
 export interface RawSdk {
   environment: "local" | "crazygames" | "disabled";
@@ -50,6 +59,7 @@ export interface RawSdk {
     requestAd(type: AdType, callbacks: AdCallbacks): void;
     hasAdblock?(): Promise<boolean>;
   };
+  data?: DataModule;
 }
 
 export interface CrazyGamesOptions {
@@ -61,6 +71,8 @@ export interface CrazyGamesOptions {
   onAdPause?: (paused: boolean) => void;
   /** Called when the platform's mute setting changes. */
   onMute?: (muted: boolean) => void;
+  /** Where saves go when the Data module is not there. Defaults to localStorage. */
+  storage?: KeyValue;
 }
 
 const isCrazyGamesHost = (hostname: string) => /(^|\.)crazygames\.[a-z.]+$/i.test(hostname) || /(^|\.)1001juegos\.com$/i.test(hostname);
@@ -79,14 +91,47 @@ function loadScript(): Promise<RawSdk | undefined> {
   });
 }
 
+/** The Data module as a KeyValue. A save it refuses (over its 1 MB limit) is reported, not thrown. */
+function dataStorage(data: DataModule): KeyValue {
+  return {
+    get: (key) => data.getItem(key),
+    set(key, value) {
+      try {
+        data.setItem(key, value);
+      } catch (error) {
+        console.warn("[crazygames] save failed", error);
+      }
+    },
+  };
+}
+
 export class CrazyGames {
   #sdk?: RawSdk;
   #playing = false;
   #loading = false;
+  #ready = false;
+  #data?: KeyValue;
+  readonly #device: KeyValue;
   readonly #options: CrazyGamesOptions;
+
+  /**
+   * Player progress. On CrazyGames it is the SDK Data module: a guest's saves stay in the browser, and when the
+   * player logs in the SDK moves them to the account and reloads the game. Everywhere else, and when the game was
+   * submitted without the Data module, it is the device storage.
+   * The Data module has the saves only once `init()` resolved: where the SDK will load, earlier use throws.
+   */
+  readonly saves: KeyValue = {
+    get: (key) => this.#saveStore().get(key),
+    set: (key, value) => this.#saveStore().set(key, value),
+  };
 
   constructor(options: CrazyGamesOptions = {}) {
     this.#options = options;
+    this.#device = options.storage ?? safeStorage();
+  }
+
+  get #location() {
+    return this.#options.location ?? globalThis.location;
   }
 
   /** "none" until init resolves with an SDK, or when not on CrazyGames. */
@@ -104,17 +149,20 @@ export class CrazyGames {
   }
 
   async init(): Promise<void> {
-    const location = this.#options.location ?? globalThis.location;
-    if (!location || !shouldLoadSdk(location)) return;
+    const location = this.#location;
     try {
+      if (!location || !shouldLoadSdk(location)) return;
       const sdk = await (this.#options.load ?? loadScript)();
       if (!sdk) return;
       await sdk.init();
       this.#sdk = sdk;
       sdk.game.addSettingsChangeListener?.((settings) => this.#options.onMute?.(Boolean(settings.muteAudio)));
+      this.#data = this.#dataModule(sdk);
     } catch (error) {
       console.warn("[crazygames] init failed, running without SDK", error);
       this.#sdk = undefined;
+    } finally {
+      this.#ready = true;
     }
   }
 
@@ -182,6 +230,25 @@ export class CrazyGames {
       return (await this.#sdk?.ad.hasAdblock?.()) ?? false;
     } catch {
       return false;
+    }
+  }
+
+  #saveStore(): KeyValue {
+    const location = this.#location;
+    if (!this.#ready && location && shouldLoadSdk(location))
+      throw new Error("Saves used before init() resolved: on CrazyGames they live in the SDK Data module, which is empty until then");
+    return this.#data ?? this.#device;
+  }
+
+  /** The Data module when it works here: its methods throw `dataModuleDisabled` when the game was submitted without it. */
+  #dataModule(sdk: RawSdk) {
+    if (!sdk.data || !this.active) return undefined;
+    try {
+      sdk.data.getItem("mg.probe");
+      return dataStorage(sdk.data);
+    } catch (error) {
+      console.warn("[crazygames] Data module is off, saves stay on this device", error);
+      return undefined;
     }
   }
 

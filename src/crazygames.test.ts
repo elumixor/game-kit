@@ -1,10 +1,15 @@
 import { describe, expect, test } from "bun:test";
 import { type AdError, type AdType, CrazyGames, type RawSdk, shouldLoadSdk } from "./crazygames.ts";
+import { memoryStorage } from "./storage.ts";
 
 type AdBehaviour = "finish" | { error: AdError } | "throw";
+/** "account": the Data module works. The other two make its methods throw that SDK error code. */
+type DataBehaviour = "account" | "dataModuleDisabled" | "dataLimitExcedeed";
 
-function fakeSdk(environment: RawSdk["environment"] = "crazygames", ad: AdBehaviour = "finish") {
+function fakeSdk(environment: RawSdk["environment"] = "crazygames", ad: AdBehaviour = "finish", data: DataBehaviour = "account") {
   const calls: string[] = [];
+  /** What the SDK holds for the player: the guest's data, or the account's after a login. */
+  const cloud = new Map<string, string>();
   let settingsListener: ((s: { muteAudio?: boolean }) => void) | undefined;
   const sdk: RawSdk = {
     environment,
@@ -29,8 +34,18 @@ function fakeSdk(environment: RawSdk["environment"] = "crazygames", ad: AdBehavi
       },
       hasAdblock: async () => true,
     },
+    data: {
+      getItem(key) {
+        if (data === "dataModuleDisabled") throw { code: data, message: "Progress Save was not selected" };
+        return cloud.get(key) ?? null;
+      },
+      setItem(key, value) {
+        if (data !== "account") throw { code: data, message: "Data was not saved" };
+        cloud.set(key, value);
+      },
+    },
   };
-  return { sdk, calls, changeSettings: (s: { muteAudio?: boolean }) => settingsListener?.(s) };
+  return { sdk, calls, cloud, changeSettings: (s: { muteAudio?: boolean }) => settingsListener?.(s) };
 }
 
 const onCrazyGames = { hostname: "www.crazygames.com", search: "" };
@@ -144,5 +159,103 @@ describe("CrazyGames on-platform", () => {
     expect(mutes).toEqual([true]);
     expect(await cg.hasAdblock()).toBe(true);
     expect(cg.environment).toBe("crazygames");
+  });
+});
+
+describe("CrazyGames saves", () => {
+  test("on CrazyGames progress lives in the SDK Data module, not on the device", async () => {
+    const { sdk, cloud } = fakeSdk();
+    const device = memoryStorage();
+    const cg = new CrazyGames({ location: onCrazyGames, load: async () => sdk, storage: device });
+    await cg.init();
+    cg.saves.set("game.meta", '{"runs":3}');
+    expect(cloud.get("game.meta")).toBe('{"runs":3}');
+    expect(device.get("game.meta")).toBeNull();
+    expect(cg.saves.get("game.meta")).toBe('{"runs":3}');
+  });
+
+  test("a guest's progress is there again after login: the SDK moved it to the account and reloaded the game", async () => {
+    const { sdk } = fakeSdk();
+    const guest = new CrazyGames({ location: onCrazyGames, load: async () => sdk, storage: memoryStorage() });
+    await guest.init();
+    guest.saves.set("game.meta", '{"runs":3}');
+
+    const afterLogin = new CrazyGames({ location: onCrazyGames, load: async () => sdk, storage: memoryStorage() });
+    await afterLogin.init();
+    expect(afterLogin.saves.get("game.meta")).toBe('{"runs":3}');
+  });
+
+  test("saves used before init throw where the SDK will load: the Data module has nothing until then", async () => {
+    const { sdk } = fakeSdk();
+    const cg = new CrazyGames({ location: onCrazyGames, load: async () => sdk, storage: memoryStorage() });
+    expect(() => cg.saves.get("game.meta")).toThrow("before init()");
+    expect(() => cg.saves.set("game.meta", "1")).toThrow("before init()");
+    await cg.init();
+    expect(cg.saves.get("game.meta")).toBeNull();
+  });
+
+  test("off CrazyGames saves stay on the device, before init too", async () => {
+    const device = memoryStorage();
+    const cg = new CrazyGames({ location: { hostname: "itch.zone", search: "" }, storage: device });
+    cg.saves.set("game.meta", "early");
+    expect(device.get("game.meta")).toBe("early");
+    await cg.init();
+    expect(cg.saves.get("game.meta")).toBe("early");
+  });
+
+  test("submitted without the Data module, or without a working SDK: saves stay on the device", async () => {
+    const disabled = fakeSdk("crazygames", "finish", "dataModuleDisabled");
+    const broken = fakeSdk();
+    broken.sdk.init = async () => {
+      throw new Error("sitelock");
+    };
+    for (const { sdk, cloud } of [disabled, broken, fakeSdk("disabled")]) {
+      const device = memoryStorage();
+      const cg = new CrazyGames({ location: onCrazyGames, load: async () => sdk, storage: device });
+      await cg.init();
+      cg.saves.set("game.meta", "local");
+      expect(device.get("game.meta")).toBe("local");
+      expect(cg.saves.get("game.meta")).toBe("local");
+      expect(cloud.size).toBe(0);
+    }
+  });
+
+  test("a save the Data module refuses (over 1 MB) does not throw", async () => {
+    const { sdk } = fakeSdk("crazygames", "finish", "dataLimitExcedeed");
+    const cg = new CrazyGames({ location: onCrazyGames, load: async () => sdk, storage: memoryStorage() });
+    await cg.init();
+    expect(() => cg.saves.set("game.meta", "x".repeat(8))).not.toThrow();
+    expect(cg.saves.get("game.meta")).toBeNull();
+  });
+});
+
+describe("CrazyGames Basic Launch", () => {
+  test("never touches banners or the deprecated invite button", async () => {
+    const { sdk } = fakeSdk();
+    const touched: string[] = [];
+    const guarded = new Proxy(sdk, {
+      get(target, key) {
+        if (key === "banner") touched.push("banner");
+        return Reflect.get(target, key);
+      },
+    });
+    guarded.game = new Proxy(sdk.game, {
+      get(target, key) {
+        if (key === "showInviteButton" || key === "hideInviteButton" || key === "inviteLink") touched.push(String(key));
+        return Reflect.get(target, key);
+      },
+    });
+    const cg = new CrazyGames({ location: onCrazyGames, load: async () => guarded, storage: memoryStorage() });
+    await cg.init();
+    cg.loadingStart();
+    cg.loadingStop();
+    cg.gameplayStart();
+    await cg.requestAd("midgame");
+    await cg.requestAd("rewarded");
+    await cg.hasAdblock();
+    cg.happytime();
+    cg.gameplayStop();
+    cg.saves.set("game.meta", "1");
+    expect(touched).toEqual([]);
   });
 });

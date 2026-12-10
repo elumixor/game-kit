@@ -123,7 +123,7 @@ export function frameStats(frameMs: number[]): Props {
 }
 
 /**
- * Everything a scene needs from the outside world: portal SDK, telemetry, sound, best score.
+ * Everything a scene needs from the outside world: portal SDK, telemetry, sound, saves, best score.
  * One instance per game, created in `src/platform.ts`.
  */
 export class Platform {
@@ -134,6 +134,11 @@ export class Platform {
   readonly telemetry: boolean;
   /** Playtest channel (see playSource), sent with every event. */
   readonly src: string;
+  /**
+   * Player progress: keep every save here. On CrazyGames it is the SDK Data module (a guest's progress moves to the
+   * account at login), elsewhere localStorage. Read it after `init()`: on CrazyGames it throws before.
+   */
+  readonly saves: KeyValue;
   readonly #host: string;
   readonly #storage: KeyValue;
   readonly #options: PlatformOptions;
@@ -169,7 +174,9 @@ export class Platform {
     this.sdk = new CrazyGames({
       onAdPause: (paused) => this.sfx.setPaused(paused),
       onMute: (muted) => this.sfx.setMuted(muted || this.#storedMute),
+      storage: this.#storage,
     });
+    this.saves = this.sdk.saves;
     this.#lastAdAt = Date.now();
     this.#adsOff = this.#env.VITE_ADS === "off";
     if (typeof document !== "undefined") {
@@ -213,7 +220,7 @@ export class Platform {
   }
 
   get best() {
-    return Number(this.#storage.get(this.#key("best"))) || 0;
+    return Number(this.saves.get(this.#key("best"))) || 0;
   }
 
   /** Seconds into the current run. */
@@ -232,7 +239,7 @@ export class Platform {
     this.#inRun = false;
     this.#runsSinceAd += 1;
     const isBest = score > this.best;
-    if (isBest) this.#storage.set(this.#key("best"), String(score));
+    if (isBest) this.saves.set(this.#key("best"), String(score));
     this.analytics.runEnd(score, { ...props, newBest: isBest });
     this.sdk.gameplayStop();
     if (isBest && score > 0) this.sdk.happytime();
